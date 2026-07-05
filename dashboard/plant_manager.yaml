@@ -71,6 +71,7 @@ views:
                   entity_id: "*_status"
                   options:
                     icon: mdi:leaf
+                    secondary_info: last-changed
             sort:
               method: friendly_name
           - type: custom:auto-entities
@@ -83,6 +84,7 @@ views:
                   entity_id: "*days_since_watered*"
                   options:
                     icon: mdi:calendar-clock
+                    secondary_info: last-changed
             sort:
               method: friendly_name
 
@@ -100,3 +102,55 @@ views:
                   entity_id: "*mark_watered*"
             sort:
               method: friendly_name
+
+      - type: grid
+        title: Moisture Trend
+        cards:
+          - type: custom:auto-entities
+            card:
+              type: history-graph
+              title: Moisture (7 days)
+              hours_to_show: 168
+            card_param: entities
+            filter:
+              include:
+                - integration: plant_manager
+                  entity_id: "*moisture*"
+            sort:
+              method: friendly_name
+
+      - type: grid
+        title: Activity
+        cards:
+          - type: custom:auto-entities
+            card:
+              type: logbook
+              title: Recent Activity
+              hours_to_show: 168
+            card_param: entities
+            filter:
+              include:
+                - integration: plant_manager
+                  entity_id: "*_status"
+                - integration: plant_manager
+                  entity_id: "*mark_watered*"
+                - integration: plant_manager
+                  entity_id: "*needs_water*"
+            sort:
+              method: friendly_name
+          - type: markdown
+            title: Plant Digest
+            content: >-
+              {% set plants = state_attr('sensor.plant_manager_plants_summary', 'plants') or [] %}
+              {% for p in plants | sort(attribute='name') %}
+              ### {{ p.name }}
+              Status: **{{ p.status }}** · Moisture: {{ p.current_moisture }}% · {{ p.days_since_watered }} days since watered
+
+              {% set hist = p.recent_watering_history %}
+              {% if hist %}
+              Last watered: {{ as_timestamp(hist[0].timestamp) | timestamp_custom('%b %d, %H:%M') }} ({{ hist[0].source }}{% if hist[0].delta is not none %}, +{{ hist[0].delta }}%{% endif %})
+              {% else %}
+              No watering events recorded yet.
+              {% endif %}
+
+              {% endfor %}

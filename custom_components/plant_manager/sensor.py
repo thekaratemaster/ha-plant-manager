@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, UnitOfTime
@@ -41,6 +43,7 @@ async def async_setup_entry(
             PlantManagerAggregateSensor(coordinator, entry.entry_id, "plants_needing_water", "Plants needing water"),
             PlantManagerAggregateSensor(coordinator, entry.entry_id, "indoor_needing_water", "Indoor needing water"),
             PlantManagerAggregateSensor(coordinator, entry.entry_id, "outdoor_needing_water", "Outdoor needing water"),
+            PlantManagerSummarySensor(coordinator, entry.entry_id),
             *build_entities(),
         ]
     )
@@ -66,6 +69,39 @@ class PlantManagerAggregateSensor(PlantManagerBaseEntity, SensorEntity):
     @property
     def native_value(self):
         return self.coordinator.data.get("summary", {}).get(self._key, 0)
+
+
+class PlantManagerSummarySensor(PlantManagerBaseEntity, SensorEntity):
+    _attr_entity_registry_visible_default = False
+
+    def __init__(self, coordinator: PlantManagerCoordinator, entry_id: str) -> None:
+        super().__init__(coordinator, entry_id)
+        self._attr_unique_id = f"{entry_id}_plants_summary"
+        self._attr_name = "Plants summary"
+
+    @property
+    def native_value(self):
+        return len(self.coordinator.data.get("plants", {}))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        plants = self.coordinator.data.get("plants", {}).values()
+        return {
+            "plants": [
+                {
+                    "id": plant.get("id"),
+                    "name": plant.get("name"),
+                    "zone": plant.get("zone"),
+                    "status": plant.get("status"),
+                    "needs_water": plant.get("needs_water"),
+                    "current_moisture": plant.get("current_moisture"),
+                    "days_since_watered": plant.get("days_since_watered"),
+                    "last_watered_at": plant.get("last_watered_at"),
+                    "recent_watering_history": (plant.get("watering_history") or [])[:3],
+                }
+                for plant in plants
+            ]
+        }
 
 
 class PlantStatusSensor(PlantManagerPlantEntity, SensorEntity):
@@ -105,6 +141,14 @@ class PlantLastWateredSensor(PlantManagerPlantEntity, SensorEntity):
     def native_value(self):
         plant = self.plant or {}
         return parse_iso_datetime(plant.get("last_watered_at"))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs = dict(super().extra_state_attributes)
+        history = (self.plant or {}).get("watering_history", [])
+        attrs["watering_history"] = history
+        attrs["watering_history_count"] = len(history)
+        return attrs
 
 
 class PlantDaysSinceWateredSensor(PlantManagerPlantEntity, SensorEntity):

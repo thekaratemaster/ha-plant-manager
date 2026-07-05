@@ -17,6 +17,7 @@ from .models import (
 BATTERY_LOW_THRESHOLD = 15.0
 WATERING_CONFIRMATION_SECONDS = 300
 PENDING_WATERING_TIMEOUT_SECONDS = 900
+MAX_WATERING_HISTORY_ENTRIES = 20
 
 
 def now_utc() -> datetime:
@@ -156,6 +157,29 @@ def update_watering_detection(
 
     updates.update({"last_moisture": moisture, "last_moisture_at": to_iso(now)})
     return updates, event
+
+
+def append_watering_event(
+    history: list[dict[str, object]] | None,
+    *,
+    source: str,
+    timestamp: str,
+    previous_moisture: float | None,
+    current_moisture: float | None,
+) -> list[dict[str, object]]:
+    delta = (
+        round(current_moisture - previous_moisture, 2)
+        if previous_moisture is not None and current_moisture is not None
+        else None
+    )
+    event = {
+        "timestamp": timestamp,
+        "source": source,
+        "previous_moisture": previous_moisture,
+        "current_moisture": current_moisture,
+        "delta": delta,
+    }
+    return [event, *(history or [])][:MAX_WATERING_HISTORY_ENTRIES]
 
 
 def format_digest_message(snapshots: list[PlantSnapshot]) -> str:

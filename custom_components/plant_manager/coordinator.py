@@ -28,6 +28,7 @@ from .const import (
     DOMAIN,
 )
 from .engine import (
+    append_watering_event,
     due_for_digest,
     evaluate_status,
     format_digest_message,
@@ -123,8 +124,16 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         plant = self._build_plant(plant_config, plant_state)
         now = now_utc()
 
-        detection_updates, _event = update_watering_detection(plant, moisture=moisture, now=now)
+        detection_updates, event = update_watering_detection(plant, moisture=moisture, now=now)
         if detection_updates:
+            if event is not None:
+                plant_state["watering_history"] = append_watering_event(
+                    plant_state.get("watering_history", []),
+                    source="auto",
+                    timestamp=detection_updates["last_watered_at"],
+                    previous_moisture=event["details"]["previous_moisture"],
+                    current_moisture=event["details"]["current_moisture"],
+                )
             plant_state.update(detection_updates)
             if plant_id in self._pending_cancel:
                 self._pending_cancel.pop(plant_id)()
@@ -169,6 +178,13 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def mark_watered(self, plant_id: str) -> None:
         now_str = to_iso(now_utc())
         plant_state = self._store.get_plant_state(plant_id)
+        plant_state["watering_history"] = append_watering_event(
+            plant_state.get("watering_history", []),
+            source="manual",
+            timestamp=now_str,
+            previous_moisture=None,
+            current_moisture=plant_state.get("current_moisture"),
+        )
         plant_state.update(
             {
                 "last_watered_at": now_str,
@@ -274,6 +290,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "status": snapshot.status,
                     "needs_water": snapshot.needs_water,
                     "days_since_watered": snapshot.days_since_watered,
+                    "watering_history": plant_state.get("watering_history", []),
                 }
             )
             plants[plant_id] = merged

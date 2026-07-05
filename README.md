@@ -53,7 +53,7 @@ Each plant appears as a device in HA with the following entities:
 |--------|------|-------------|
 | `sensor.*_status` | Sensor | ok / dry / recently_watered / sensor_unavailable / battery_low / alerts_disabled |
 | `sensor.*_moisture` | Sensor (%) | Current soil moisture reading |
-| `sensor.*_last_watered` | Sensor (timestamp) | When the plant was last watered |
+| `sensor.*_last_watered` | Sensor (timestamp) | When the plant was last watered. Carries a `watering_history` attribute (last 20 events, newest first — timestamp, source `manual`/`auto`, moisture before/after, delta) |
 | `sensor.*_days_since_watered` | Sensor (days) | Days since last watering |
 | `binary_sensor.*_needs_water` | Binary sensor | True when dry and due for a notification |
 | `button.*_mark_watered` | Button | Manually log a watering event |
@@ -65,6 +65,7 @@ Each plant appears as a device in HA with the following entities:
 | `sensor.plant_manager_plants_needing_water` | Total plants currently needing water |
 | `sensor.plant_manager_indoor_needing_water` | Indoor plants needing water |
 | `sensor.plant_manager_outdoor_needing_water` | Outdoor plants needing water |
+| `sensor.plant_manager_plants_summary` | Hidden by default. `plants` attribute lists every plant's status/moisture/watering history for use in dashboard templates |
 
 ## Services
 
@@ -77,7 +78,7 @@ Each plant appears as a device in HA with the following entities:
 
 An auto-populating dashboard is included at `dashboard/plant_manager.yaml`. It requires the [auto-entities](https://github.com/thomasloven/lovelace-auto-entities) card from HACS (Frontend).
 
-Plants appear and disappear automatically as you add or remove them from the integration — no manual dashboard edits needed.
+Plants appear and disappear automatically as you add or remove them from the integration — no manual dashboard edits needed. It includes a 7-day moisture trend graph, a recent-activity logbook, and a per-plant "Plant Digest" card summarizing status, moisture, and the most recent watering event.
 
 To add it in HA: **Settings → Dashboards → Add Dashboard** → open it → 3-dot menu → Edit → Raw config editor → paste the contents of `dashboard/plant_manager.yaml`.
 
