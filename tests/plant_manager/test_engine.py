@@ -114,6 +114,54 @@ class PlantManagerEngineTests(unittest.TestCase):
         self.assertIsNotNone(second_updates["last_watered_at"])
         self.assertIsNone(second_updates["last_notified_at"])
 
+    def test_append_watering_event_computes_delta_and_prepends_newest_first(self) -> None:
+        existing = [{"timestamp": "2026-01-01T00:00:00+00:00", "source": "manual",
+                     "previous_moisture": None, "current_moisture": 40.0, "delta": None}]
+
+        result = engine.append_watering_event(
+            existing,
+            source="auto",
+            timestamp="2026-01-02T00:00:00+00:00",
+            previous_moisture=20.0,
+            current_moisture=35.0,
+        )
+
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0]["timestamp"], "2026-01-02T00:00:00+00:00")
+        self.assertEqual(result[0]["source"], "auto")
+        self.assertEqual(result[0]["delta"], 15.0)
+        self.assertEqual(result[1], existing[0])
+
+    def test_append_watering_event_manual_source_has_no_previous_moisture_or_delta(self) -> None:
+        result = engine.append_watering_event(
+            None,
+            source="manual",
+            timestamp="2026-01-01T00:00:00+00:00",
+            previous_moisture=None,
+            current_moisture=42.0,
+        )
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["source"], "manual")
+        self.assertIsNone(result[0]["previous_moisture"])
+        self.assertIsNone(result[0]["delta"])
+        self.assertEqual(result[0]["current_moisture"], 42.0)
+
+    def test_append_watering_event_caps_at_max_entries(self) -> None:
+        history: list[dict[str, object]] = []
+        for i in range(engine.MAX_WATERING_HISTORY_ENTRIES + 5):
+            history = engine.append_watering_event(
+                history,
+                source="manual",
+                timestamp=f"event-{i}",
+                previous_moisture=None,
+                current_moisture=float(i),
+            )
+
+        self.assertEqual(len(history), engine.MAX_WATERING_HISTORY_ENTRIES)
+        self.assertEqual(history[0]["timestamp"], f"event-{engine.MAX_WATERING_HISTORY_ENTRIES + 4}")
+        self.assertEqual(history[-1]["timestamp"], "event-5")
+
     def test_digest_message_groups_indoor_and_outdoor(self) -> None:
         indoor = engine.evaluate_status(self._make_plant(name="Fern", zone="indoor"), moisture=12.0, battery=90.0, now=engine.now_utc())
         outdoor = engine.evaluate_status(self._make_plant(id="plant-2", name="Rosemary", zone="outdoor"), moisture=9.0, battery=90.0, now=engine.now_utc())
