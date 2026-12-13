@@ -23,7 +23,7 @@
     "step": {
       "init": {
         "title": "Plant Manager",
-        "description": "Manage your plants and notification settings. Use **Add a plant** to link a new soil sensor. Use **Configure** at any time to edit thresholds, add a battery sensor, or connect a calendar.",
+        "description": "Manage your plants and notification settings.\n\n**Your plants**\n{plants}\n\nUse **Add a plant** to link a new soil sensor. Use **Configure** at any time to edit thresholds, add a battery sensor, or connect a calendar.",
         "menu_options": {
           "add_plant": "Add a plant",
           "edit_plant": "Edit a plant",

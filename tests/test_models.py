@@ -59,3 +59,12 @@ def test_snapshot_to_dict_merges_plant_and_status():
     assert data["current_battery"] == 80.0
     assert data["days_since_watered"] == 2
     assert data["needs_water"] is False
+
+
+def test_plant_display_label():
+    from custom_components.plant_manager.models import plant_display_label
+
+    assert plant_display_label("Fiddle leaf", "Living room") == "Fiddle leaf — Living room"
+    assert plant_display_label("Fiddle leaf", "") == "Fiddle leaf"
+    assert plant_display_label("Fiddle leaf", None) == "Fiddle leaf"
+    assert plant_display_label("Fiddle leaf", "  ") == "Fiddle leaf"

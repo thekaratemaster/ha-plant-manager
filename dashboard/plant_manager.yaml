@@ -61,6 +61,13 @@ views:
       - type: grid
         title: Status
         cards:
+          - type: markdown
+            title: Plant Locations
+            content: |-
+              {%- set plants = state_attr('sensor.plant_manager_plants_summary', 'plants') or [] -%}
+              {%- for p in plants | sort(attribute='name') %}
+              - **{{ p.name }}** — {{ p.location_label or 'No location set' }}
+              {%- endfor %}
           - type: custom:auto-entities
             card:
               type: entities
@@ -146,7 +153,7 @@ views:
               No plants configured yet.
               {%- endif %}
               {%- for p in plants | sort(attribute='name') %}
-              ### {{ p.name }}
+              ### {{ p.name }}{% if p.location_label %} — {{ p.location_label }}{% endif %}
               Status: **{{ p.status | default('unknown') | replace('_', ' ') }}** · Moisture: {{ (p.current_moisture | round(0) | int | string ~ '%') if p.current_moisture is not none else '—' }} · Watered: {{ (p.days_since_watered | string ~ ' days ago') if p.days_since_watered is not none else 'never' }}
               {%- set hist = p.recent_watering_history or [] %}
               {%- if hist %}

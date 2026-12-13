@@ -146,3 +146,32 @@ async def test_options_remove_plant(hass: HomeAssistant):
     result = await hass.config_entries.options.async_configure(result["flow_id"], {"plant_ids": ["a"]})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_PLANTS] == [{"id": "b", "name": "B"}]
+
+
+async def test_menu_lists_plants_with_location(hass: HomeAssistant):
+    plants = [
+        {**PLANT_INPUT, "id": "a", "name": "Fiddle leaf"},
+        {**PLANT_INPUT, "id": "b", "name": "Cactus", "location_label": ""},
+    ]
+    entry = _entry(hass, plants)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    text = result["description_placeholders"]["plants"]
+    assert "- Fiddle leaf — Living room" in text
+    assert "- Cactus" in text and "Cactus —" not in text
+
+
+async def test_menu_with_no_plants(hass: HomeAssistant):
+    entry = _entry(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["description_placeholders"]["plants"] == "No plants yet."
+
+
+async def test_edit_and_remove_selectors_show_location(hass: HomeAssistant):
+    entry = _entry(hass, [{**PLANT_INPUT, "id": "a", "name": "Fiddle leaf"}])
+    for step, field in (("edit_plant", "plant_id"), ("remove_plant", "plant_ids")):
+        result = await _open_step(hass, entry, step)
+        selector_cfg = next(k for k in result["data_schema"].schema if k == field)
+        options = result["data_schema"].schema[selector_cfg].config["options"]
+        assert options == [{"value": "a", "label": "Fiddle leaf — Living room"}]
+        hass.config_entries.options.async_abort(result["flow_id"])
