@@ -233,6 +233,28 @@ class PlantManagerEngineTests(unittest.TestCase):
         self.assertIn("Fern", message)
         self.assertIn("Rosemary", message)
 
+    def test_parse_float_rejects_non_finite_values(self):
+        for bad in ("nan", "inf", "-inf", float("nan"), "unavailable", "", None, "abc"):
+            self.assertIsNone(engine.parse_float(bad))
+        self.assertEqual(engine.parse_float("12.5"), 12.5)
+
+    def test_naive_timestamps_are_treated_as_utc(self):
+        now = engine.now_utc()
+        naive = (now - timedelta(days=2)).replace(tzinfo=None).isoformat()
+        self.assertEqual(engine.days_since(naive, now=now), 2)
+        plant = self._make_plant(last_watered_at=naive, min_interval_days=3)
+        self.assertTrue(engine.is_recently_watered(plant, now=now))
+
+    def test_sensor_outage_does_not_rearm_notifications(self):
+        now = engine.now_utc()
+        plant = self._make_plant(last_notified_at=engine.to_iso(now))
+        unavailable = engine.evaluate_status(plant, moisture=None, battery=None, now=now)
+        self.assertEqual(engine.reset_notification_suppression(plant, unavailable), {})
+        ok = engine.evaluate_status(plant, moisture=60.0, battery=None, now=now)
+        self.assertEqual(
+            engine.reset_notification_suppression(plant, ok), {"last_notified_at": None}
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

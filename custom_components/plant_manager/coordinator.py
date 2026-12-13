@@ -13,6 +13,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_ALERTS_ENABLED,
@@ -64,6 +65,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._store = store
         self._unsub_listeners: list[Callable[[], None]] = []
         self._pending_cancel: dict[str, Callable[[], None]] = {}
+        self._unsub_started: Callable[[], None] | None = None
 
     async def async_setup(self) -> None:
         await self._store.async_load()
@@ -77,7 +79,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._seed_plants()
         self.async_set_updated_data(self._build_data())
         # Sensors may not exist yet while HA is still starting; seed again once it is up.
-        async_at_started(self.hass, self._handle_started)
+        self._unsub_started = async_at_started(self.hass, self._handle_started)
 
     @callback
     def _handle_started(self, _hass: HomeAssistant) -> None:
@@ -195,6 +197,12 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         battery: float | None,
     ) -> None:
         plant_state = self._store.get_plant_state(plant_id)
+        # Keep the last known good readings when the other sensor (or a re-check) has
+        # nothing usable, instead of flipping the plant to sensor_unavailable.
+        if moisture is None:
+            moisture = plant_state.get("current_moisture")
+        if battery is None:
+            battery = plant_state.get("current_battery")
         plant = self._build_plant(plant_config, plant_state)
         now = now_utc()
 
@@ -259,6 +267,8 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             previous_moisture=None,
             current_moisture=plant_state.get("current_moisture"),
         )
+        if plant_id in self._pending_cancel:
+            self._pending_cancel.pop(plant_id)()
         plant_state.update(
             {
                 "last_watered_at": now_str,
@@ -294,11 +304,16 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         message = format_digest_message(dry_snapshots)
         domain, service = notify_service.split(".", 1)
-        await self.hass.services.async_call(
-            domain,
-            service,
-            {"title": "Plant Manager", "message": message},
-        )
+        try:
+            await self.hass.services.async_call(
+                domain,
+                service,
+                {"title": "Plant Manager", "message": message},
+                blocking=True,
+            )
+        except Exception as err:  # noqa: BLE001 - never mark plants notified if delivery failed
+            _LOGGER.warning("Failed to send plant digest via %s: %s", notify_service, err)
+            return False
 
         now_str = to_iso(now)
         today = now.date().isoformat()
@@ -333,6 +348,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                                 "end_date": tomorrow,
                             },
                             target={"entity_id": calendar_entity},
+                            blocking=True,
                         )
                     except Exception as err:
                         _LOGGER.warning("Failed to create calendar event for %s: %s", plant_config[CONF_PLANT_NAME], err)
@@ -342,7 +358,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return True
 
     async def async_send_scheduled_digest(self, slot: str) -> None:
-        today = now_utc().date().isoformat()
+        today = dt_util.now().date().isoformat()  # slots are local times
         markers = self._store.get_digest_markers()
         if markers.get(slot) == today:
             return
@@ -433,6 +449,9 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return parse_float(state.state) if state else None
 
     async def async_teardown(self) -> None:
+        if self._unsub_started is not None:
+            self._unsub_started()
+            self._unsub_started = None
         await self._store.async_save()
         for unsub in self._unsub_listeners:
             unsub()

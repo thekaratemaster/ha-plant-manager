@@ -13,6 +13,10 @@
           "digest_times": "One or more times per day (24h format) when Plant Manager will check for dry plants and send a reminder. Separate multiple times with commas, e.g. 07:00,18:00."
         }
       }
+    },
+    "error": {
+      "invalid_notify_service": "Enter a notify service like notify.mobile_app_phone.",
+      "invalid_digest_times": "Use 24-hour HH:MM times separated by commas, e.g. 07:00,19:30."
     }
   },
   "options": {
@@ -111,6 +115,10 @@
     },
     "abort": {
       "no_plants": "No plants configured yet."
+    },
+    "error": {
+      "invalid_notify_service": "Enter a notify service like notify.mobile_app_phone.",
+      "invalid_digest_times": "Use 24-hour HH:MM times separated by commas, e.g. 07:00,19:30."
     }
   }
 }

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -29,18 +30,24 @@ def parse_float(value: object) -> float | None:
     if value in (None, "", "unknown", "unavailable"):
         return None
     try:
-        return float(value)
+        result = float(value)
     except (TypeError, ValueError):
         return None
+    # "nan"/"inf" parse as floats but are never valid readings and break comparisons.
+    return result if math.isfinite(result) else None
 
 
 def parse_timestamp(value: str | None) -> datetime | None:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(value)
-    except ValueError:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
         return None
+    # Naive timestamps would raise TypeError when subtracted from aware "now".
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def to_iso(dt: datetime | None) -> str | None:
@@ -246,7 +253,8 @@ def due_for_digest(snapshot: PlantSnapshot, *, now: datetime | None = None) -> b
 
 
 def reset_notification_suppression(plant: Plant, snapshot: PlantSnapshot) -> dict[str, object]:
-    if snapshot.status == STATUS_DRY:
+    # A transient sensor outage must not re-arm notifications for a plant that is still dry.
+    if snapshot.status in (STATUS_DRY, STATUS_SENSOR_UNAVAILABLE):
         return {}
     if plant.last_notified_at is None:
         return {}

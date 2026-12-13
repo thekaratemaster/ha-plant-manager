@@ -35,25 +35,49 @@ from .const import (
 )
 
 
+def validate_settings(user_input: dict[str, Any]) -> dict[str, str]:
+    """Return form errors for the notification settings (empty when valid)."""
+    errors: dict[str, str] = {}
+    notify = (user_input.get(CONF_NOTIFY_SERVICE) or "").strip()
+    if notify and ("." not in notify or notify.startswith(".") or notify.endswith(".")):
+        errors[CONF_NOTIFY_SERVICE] = "invalid_notify_service"
+    times = user_input.get(CONF_DIGEST_TIMES) or ""
+    slots = [s.strip() for s in times.split(",") if s.strip()]
+    for slot in slots:
+        try:
+            hour, minute = map(int, slot.split(":", 1))
+        except ValueError:
+            errors[CONF_DIGEST_TIMES] = "invalid_digest_times"
+            break
+        if not (0 <= hour <= 23 and 0 <= minute <= 59):
+            errors[CONF_DIGEST_TIMES] = "invalid_digest_times"
+            break
+    return errors
+
+
 class PlantManagerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None):
+        errors: dict[str, str] = {}
         if user_input is not None:
             await self.async_set_unique_id(DOMAIN)
             self._abort_if_unique_id_configured()
-            return self.async_create_entry(
-                title="Plant Manager",
-                data={},
-                options={
-                    CONF_NOTIFY_SERVICE: user_input.get(CONF_NOTIFY_SERVICE, ""),
-                    CONF_DIGEST_TIMES: user_input.get(CONF_DIGEST_TIMES, DEFAULT_DIGEST_TIMES),
-                    CONF_PLANTS: [],
-                },
-            )
+            errors = validate_settings(user_input)
+            if not errors:
+                return self.async_create_entry(
+                    title="Plant Manager",
+                    data={},
+                    options={
+                        CONF_NOTIFY_SERVICE: (user_input.get(CONF_NOTIFY_SERVICE) or "").strip(),
+                        CONF_DIGEST_TIMES: user_input.get(CONF_DIGEST_TIMES) or DEFAULT_DIGEST_TIMES,
+                        CONF_PLANTS: [],
+                    },
+                )
 
         return self.async_show_form(
             step_id="user",
+            errors=errors,
             data_schema=vol.Schema(
                 {
                     vol.Optional(CONF_NOTIFY_SERVICE, default=DEFAULT_NOTIFY_SERVICE): selector.TextSelector(),
@@ -85,22 +109,26 @@ class PlantManagerOptionsFlow(config_entries.OptionsFlow):
         )
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None):
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(
-                title="",
-                data={
-                    **self.config_entry.options,
-                    CONF_NOTIFY_SERVICE: user_input.get(CONF_NOTIFY_SERVICE, ""),
-                    CONF_DIGEST_TIMES: user_input.get(CONF_DIGEST_TIMES, DEFAULT_DIGEST_TIMES),
-                    CONF_PLANTS: self._get_plants(),
-                },
-            )
+            errors = validate_settings(user_input)
+            if not errors:
+                return self.async_create_entry(
+                    title="",
+                    data={
+                        **self.config_entry.options,
+                        CONF_NOTIFY_SERVICE: (user_input.get(CONF_NOTIFY_SERVICE) or "").strip(),
+                        CONF_DIGEST_TIMES: user_input.get(CONF_DIGEST_TIMES) or DEFAULT_DIGEST_TIMES,
+                        CONF_PLANTS: self._get_plants(),
+                    },
+                )
 
         current_notify = self.config_entry.options.get(CONF_NOTIFY_SERVICE, DEFAULT_NOTIFY_SERVICE)
         current_times = self.config_entry.options.get(CONF_DIGEST_TIMES, DEFAULT_DIGEST_TIMES)
 
         return self.async_show_form(
             step_id="settings",
+            errors=errors,
             data_schema=vol.Schema(
                 {
                     vol.Optional(CONF_NOTIFY_SERVICE, default=current_notify): selector.TextSelector(),
@@ -235,10 +263,16 @@ class PlantManagerOptionsFlow(config_entries.OptionsFlow):
                     vol.Required(CONF_MOISTURE_ENTITY, default=plant.get(CONF_MOISTURE_ENTITY, "")): selector.EntitySelector(
                         selector.EntitySelectorConfig(domain="sensor")
                     ),
-                    vol.Optional(CONF_BATTERY_ENTITY, default=plant.get(CONF_BATTERY_ENTITY) or vol.UNDEFINED): selector.EntitySelector(
+                    vol.Optional(
+                        CONF_BATTERY_ENTITY,
+                        description={"suggested_value": plant.get(CONF_BATTERY_ENTITY)},
+                    ): selector.EntitySelector(
                         selector.EntitySelectorConfig(domain="sensor")
                     ),
-                    vol.Optional(CONF_PLANT_CALENDAR, default=plant.get(CONF_PLANT_CALENDAR) or vol.UNDEFINED): selector.EntitySelector(
+                    vol.Optional(
+                        CONF_PLANT_CALENDAR,
+                        description={"suggested_value": plant.get(CONF_PLANT_CALENDAR)},
+                    ): selector.EntitySelector(
                         selector.EntitySelectorConfig(domain="calendar")
                     ),
                     vol.Required(CONF_LOW_THRESHOLD, default=plant.get(CONF_LOW_THRESHOLD, DEFAULT_LOW_THRESHOLD)): selector.NumberSelector(
