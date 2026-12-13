@@ -46,7 +46,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "update_listener": entry.add_update_listener(_async_reload_entry),
     }
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except Exception:
+        # Don't leak listeners/timers from a half-set-up entry; HA will retry setup.
+        runtime = hass.data[DOMAIN].pop(entry.entry_id)
+        runtime["update_listener"]()
+        for unsub_fn in unsub_digest:
+            unsub_fn()
+        await coordinator.async_teardown()
+        raise
     _async_ensure_services(hass)
     _cleanup_orphaned_devices(hass, entry)
     return True
@@ -59,19 +68,20 @@ async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime = hass.data[DOMAIN].get(entry.entry_id, {})
 
-    unsub = runtime.get("update_listener")
-    if unsub:
-        unsub()
-
-    for unsub_fn in runtime.get("unsub_digest", []):
-        unsub_fn()
-
-    coordinator: PlantManagerCoordinator | None = runtime.get("coordinator")
-    if coordinator:
-        await coordinator.async_teardown()
-
+    # Unload platforms first: if that fails the entry stays loaded and must keep working.
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
+        unsub = runtime.get("update_listener")
+        if unsub:
+            unsub()
+
+        for unsub_fn in runtime.get("unsub_digest", []):
+            unsub_fn()
+
+        coordinator: PlantManagerCoordinator | None = runtime.get("coordinator")
+        if coordinator:
+            await coordinator.async_teardown()
+
         hass.data[DOMAIN].pop(entry.entry_id, None)
         if not hass.data[DOMAIN]:
             for service_name in (SERVICE_MARK_WATERED, SERVICE_SEND_DIGEST_NOW):
@@ -91,6 +101,8 @@ def _setup_digest_schedule(
     for slot in slots:
         try:
             hour, minute = map(int, slot.split(":", 1))
+            if not (0 <= hour <= 23 and 0 <= minute <= 59):
+                raise ValueError(slot)
         except (ValueError, AttributeError):
             _LOGGER.warning("Invalid digest time %r — skipping", slot)
             continue
