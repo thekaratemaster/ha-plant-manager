@@ -9,6 +9,7 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 import homeassistant.helpers.selector as selector
 
+from .models import plant_display_label
 from .const import (
     CONF_ALERTS_ENABLED,
     CONF_BATTERY_ENTITY,
@@ -102,10 +103,20 @@ class PlantManagerOptionsFlow(config_entries.OptionsFlow):
             self._plants = list(self.config_entry.options.get(CONF_PLANTS, []))
         return self._plants
 
+    def _plant_list_text(self) -> str:
+        plants = self._get_plants()
+        if not plants:
+            return "No plants yet."
+        return "\n".join(
+            f"- {plant_display_label(p.get(CONF_PLANT_NAME, ''), p.get(CONF_PLANT_LOCATION))}"
+            for p in plants
+        )
+
     async def async_step_init(self, _user_input: dict[str, Any] | None = None):
         return self.async_show_menu(
             step_id="init",
             menu_options=["add_plant", "edit_plant", "remove_plant", "settings"],
+            description_placeholders={"plants": self._plant_list_text()},
         )
 
     async def async_step_settings(self, user_input: dict[str, Any] | None = None):
@@ -209,7 +220,7 @@ class PlantManagerOptionsFlow(config_entries.OptionsFlow):
             return await self.async_step_edit_plant_form()
 
         plant_options = [
-            selector.SelectOptionDict(value=p["id"], label=p[CONF_PLANT_NAME])
+            selector.SelectOptionDict(value=p["id"], label=plant_display_label(p[CONF_PLANT_NAME], p.get(CONF_PLANT_LOCATION)))
             for p in plants
         ]
         return self.async_show_form(
@@ -309,7 +320,7 @@ class PlantManagerOptionsFlow(config_entries.OptionsFlow):
             )
 
         plant_options = [
-            selector.SelectOptionDict(value=p["id"], label=p[CONF_PLANT_NAME])
+            selector.SelectOptionDict(value=p["id"], label=plant_display_label(p[CONF_PLANT_NAME], p.get(CONF_PLANT_LOCATION)))
             for p in plants
         ]
         return self.async_show_form(

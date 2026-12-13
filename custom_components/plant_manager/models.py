@@ -66,3 +66,9 @@ class PlantSnapshot:
             }
         )
         return payload
+
+
+def plant_display_label(name: str, location: str | None) -> str:
+    """Return "Name — Location", or just the name when no location is set."""
+    location = (location or "").strip()
+    return f"{name} — {location}" if location else name

@@ -93,6 +93,7 @@ class PlantManagerSummarySensor(PlantManagerBaseEntity, SensorEntity):
                     "id": plant.get("id"),
                     "name": plant.get("name"),
                     "zone": plant.get("zone"),
+                    "location_label": plant.get("location_label") or "",
                     "status": plant.get("status"),
                     "needs_water": plant.get("needs_water"),
                     "current_moisture": plant.get("current_moisture"),
