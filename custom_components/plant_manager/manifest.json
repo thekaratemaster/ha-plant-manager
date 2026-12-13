@@ -1,9 +1,12 @@
 {
   "domain": "plant_manager",
   "name": "Plant Manager",
-  "version": "0.3.1",
+  "codeowners": ["@thekaratemaster"],
   "config_flow": true,
+  "documentation": "https://github.com/thekaratemaster/ha-plant-manager",
   "integration_type": "service",
   "iot_class": "local_push",
-  "requirements": []
+  "issue_tracker": "https://github.com/thekaratemaster/ha-plant-manager/issues",
+  "requirements": [],
+  "version": "0.3.1"
 }
