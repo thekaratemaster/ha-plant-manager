@@ -38,6 +38,8 @@ class Plant:
     current_moisture: float | None = None
     current_battery: float | None = None
     needs_water: bool = False
+    baseline_moisture: float | None = None
+    baseline_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

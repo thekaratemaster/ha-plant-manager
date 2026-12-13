@@ -6,7 +6,12 @@ from typing import Any, Callable
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
-from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+    async_track_time_interval,
+)
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import (
@@ -44,6 +49,8 @@ from .storage import PlantManagerStore
 
 _LOGGER = logging.getLogger(__name__)
 
+REFRESH_INTERVAL = timedelta(minutes=15)
+
 
 class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def __init__(
@@ -60,8 +67,70 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_setup(self) -> None:
         await self._store.async_load()
+        active_ids = {p["id"] for p in self._entry.options.get(CONF_PLANTS, [])}
+        if self._store.prune_plant_states(active_ids):
+            self._store.async_schedule_save()
         self._subscribe_state_listeners()
+        self._unsub_listeners.append(
+            async_track_time_interval(self.hass, self._handle_refresh, REFRESH_INTERVAL)
+        )
+        self._seed_plants()
         self.async_set_updated_data(self._build_data())
+        # Sensors may not exist yet while HA is still starting; seed again once it is up.
+        async_at_started(self.hass, self._handle_started)
+
+    @callback
+    def _handle_started(self, _hass: HomeAssistant) -> None:
+        self._seed_plants()
+
+    @callback
+    def _handle_refresh(self, _now: Any) -> None:
+        """Re-evaluate time-based status (days since watered, recently_watered expiry)."""
+        self.async_set_updated_data(self._build_data())
+
+    @callback
+    def _seed_plants(self) -> None:
+        """Load current sensor readings so status is correct before the next state change."""
+        now = now_utc()
+        now_str = to_iso(now)
+        changed = False
+        for plant_config in self._entry.options.get(CONF_PLANTS, []):
+            plant_id = plant_config["id"]
+            moisture = self._current_moisture(plant_config)
+            battery = self._current_battery(plant_config)
+            if moisture is None and battery is None:
+                continue
+            plant_state = self._store.get_plant_state(plant_id)
+            if moisture is not None:
+                plant_state.update(
+                    {
+                        "current_moisture": moisture,
+                        "last_moisture": moisture,
+                        "last_moisture_at": now_str,
+                    }
+                )
+                if plant_state.get("baseline_moisture") is None:
+                    plant_state.update({"baseline_moisture": moisture, "baseline_at": now_str})
+            else:
+                moisture = plant_state.get("current_moisture")
+            if battery is not None:
+                plant_state["current_battery"] = battery
+            else:
+                battery = plant_state.get("current_battery")
+            snapshot = evaluate_status(
+                self._build_plant(plant_config, plant_state),
+                moisture=moisture,
+                battery=battery,
+                now=now,
+            )
+            plant_state.update(
+                {"current_status": snapshot.status, "needs_water": snapshot.needs_water}
+            )
+            self._store.set_plant_state(plant_id, plant_state)
+            changed = True
+        if changed:
+            self._store.async_schedule_save()
+            self.async_set_updated_data(self._build_data())
 
     def _subscribe_state_listeners(self) -> None:
         for unsub in self._unsub_listeners:
@@ -93,6 +162,11 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # sensors briefly drop to these states between transmissions (~70s for WH51).
         # We keep the last known good reading rather than flipping to sensor_unavailable.
         if new_state.state in ("unavailable", "unknown"):
+            return
+
+        # Attribute-only updates don't change the reading; skip the recompute.
+        old_state = event.data.get("old_state")
+        if old_state is not None and old_state.state == new_state.state:
             return
 
         for plant_config in self._entry.options.get(CONF_PLANTS, []):
@@ -158,7 +232,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             }
         )
         self._store.set_plant_state(plant_id, plant_state)
-        self.hass.async_create_task(self._store.async_save())
+        self._store.async_schedule_save()
         self.async_set_updated_data(self._build_data())
 
     @callback
@@ -197,7 +271,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.hass.async_create_task(self._store.async_save())
         self.async_set_updated_data(self._build_data())
 
-    async def async_send_digest(self) -> bool:
+    async def async_send_digest(self, *, force: bool = False) -> bool:
         notify_service = self._entry.options.get(CONF_NOTIFY_SERVICE, "").strip()
         if not notify_service or "." not in notify_service:
             return False
@@ -212,7 +286,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             moisture = plant_state.get("current_moisture")
             battery = plant_state.get("current_battery")
             snapshot = evaluate_status(plant, moisture=moisture, battery=battery, now=now)
-            if due_for_digest(snapshot):
+            if snapshot.needs_water if force else due_for_digest(snapshot, now=now):
                 dry_snapshots.append(snapshot)
 
         if not dry_snapshots:
@@ -231,6 +305,9 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         tomorrow = (now.date() + timedelta(days=1)).isoformat()
 
         for snapshot in dry_snapshots:
+            # Only the first notice of a dry episode adds a calendar event; later
+            # reminders would otherwise create a duplicate event every day.
+            first_notice = snapshot.plant.last_notified_at is None
             plant_state = self._store.get_plant_state(snapshot.plant.id)
             plant_state["last_notified_at"] = now_str
             self._store.set_plant_state(snapshot.plant.id, plant_state)
@@ -241,7 +318,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
             if plant_config:
                 calendar_entity = plant_config.get(CONF_PLANT_CALENDAR)
-                if calendar_entity:
+                if calendar_entity and first_notice:
                     moisture = plant_state.get("current_moisture")
                     moisture_str = f"{moisture:.0f}%" if moisture is not None else "N/A"
                     location = plant_config.get(CONF_PLANT_LOCATION) or "unspecified"
@@ -337,6 +414,8 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             current_moisture=plant_state.get("current_moisture"),
             current_battery=plant_state.get("current_battery"),
             needs_water=bool(plant_state.get("needs_water", False)),
+            baseline_moisture=plant_state.get("baseline_moisture"),
+            baseline_at=plant_state.get("baseline_at"),
         )
 
     def _current_moisture(self, plant_config: dict[str, Any]) -> float | None:
@@ -354,6 +433,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return parse_float(state.state) if state else None
 
     async def async_teardown(self) -> None:
+        await self._store.async_save()
         for unsub in self._unsub_listeners:
             unsub()
         self._unsub_listeners.clear()

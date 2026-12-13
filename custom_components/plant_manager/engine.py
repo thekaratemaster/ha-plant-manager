@@ -14,10 +14,11 @@ from .models import (
     PlantSnapshot,
 )
 
-BATTERY_LOW_THRESHOLD = 15.0
 WATERING_CONFIRMATION_SECONDS = 300
 PENDING_WATERING_TIMEOUT_SECONDS = 900
+WATERING_BASELINE_WINDOW_SECONDS = 1800
 MAX_WATERING_HISTORY_ENTRIES = 20
+REMINDER_INTERVAL_HOURS = 20
 
 
 def now_utc() -> datetime:
@@ -99,6 +100,16 @@ def evaluate_status(
     )
 
 
+def _effective_baseline(plant: Plant, *, now: datetime) -> float | None:
+    """Lowest recent reading, if it is still inside the baseline window."""
+    baseline_at = parse_timestamp(plant.baseline_at)
+    if plant.baseline_moisture is None or baseline_at is None:
+        return None
+    if (now - baseline_at).total_seconds() > WATERING_BASELINE_WINDOW_SECONDS:
+        return None
+    return plant.baseline_moisture
+
+
 def update_watering_detection(
     plant: Plant,
     *,
@@ -121,6 +132,9 @@ def update_watering_detection(
             )
         return updates, None
 
+    baseline = _effective_baseline(plant, now=now)
+    reset_baseline = False
+
     if pending_since and previous_pending is not None:
         sustained = moisture - previous_pending >= plant.min_increase
         if sustained and (now - pending_since).total_seconds() >= WATERING_CONFIRMATION_SECONDS:
@@ -140,6 +154,7 @@ def update_watering_detection(
                     "delta": round(moisture - previous_pending, 2),
                 },
             }
+            reset_baseline = True
         elif (now - pending_since).total_seconds() >= PENDING_WATERING_TIMEOUT_SECONDS:
             updates.update(
                 {
@@ -147,13 +162,23 @@ def update_watering_detection(
                     "pending_previous_moisture": None,
                 }
             )
-    elif plant.last_moisture is not None and moisture - plant.last_moisture >= plant.min_increase:
-        updates.update(
-            {
-                "pending_watering_since": to_iso(now),
-                "pending_previous_moisture": plant.last_moisture,
-            }
-        )
+            reset_baseline = True
+    else:
+        # Compare against the lowest reading of the last half hour (falling back to the
+        # previous reading) so a gradual rise across several readings is still detected.
+        reference = baseline if baseline is not None else plant.last_moisture
+        if reference is not None and moisture - reference >= plant.min_increase:
+            updates.update(
+                {
+                    "pending_watering_since": to_iso(now),
+                    "pending_previous_moisture": reference,
+                }
+            )
+        elif baseline is None or moisture <= baseline:
+            reset_baseline = True
+
+    if reset_baseline:
+        updates.update({"baseline_moisture": moisture, "baseline_at": to_iso(now)})
 
     updates.update({"last_moisture": moisture, "last_moisture_at": to_iso(now)})
     return updates, event
@@ -204,7 +229,7 @@ def format_digest_message(snapshots: list[PlantSnapshot]) -> str:
     return "\n".join(lines)
 
 
-def due_for_digest(snapshot: PlantSnapshot) -> bool:
+def due_for_digest(snapshot: PlantSnapshot, *, now: datetime | None = None) -> bool:
     if not snapshot.needs_water:
         return False
     if snapshot.plant.last_notified_at is None:
@@ -216,7 +241,8 @@ def due_for_digest(snapshot: PlantSnapshot) -> bool:
         return True
     if last_watered and last_watered > last_notified:
         return True
-    return False
+    # Still dry: remind again once the reminder interval has passed.
+    return (now or now_utc()) - last_notified >= timedelta(hours=REMINDER_INTERVAL_HOURS)
 
 
 def reset_notification_suppression(plant: Plant, snapshot: PlantSnapshot) -> dict[str, object]:

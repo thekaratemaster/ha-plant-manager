@@ -73,6 +73,7 @@ class PlantManagerAggregateSensor(PlantManagerBaseEntity, SensorEntity):
 
 class PlantManagerSummarySensor(PlantManagerBaseEntity, SensorEntity):
     _attr_entity_registry_visible_default = False
+    _unrecorded_attributes = frozenset({"plants"})
 
     def __init__(self, coordinator: PlantManagerCoordinator, entry_id: str) -> None:
         super().__init__(coordinator, entry_id)
@@ -132,6 +133,7 @@ class PlantMoistureSensor(PlantManagerPlantEntity, SensorEntity):
 
 class PlantLastWateredSensor(PlantManagerPlantEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _unrecorded_attributes = frozenset({"watering_history"})
 
     def __init__(self, coordinator: PlantManagerCoordinator, entry_id: str, plant_id: str) -> None:
         super().__init__(coordinator, entry_id, plant_id, "last_watered")
