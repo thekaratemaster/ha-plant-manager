@@ -78,8 +78,17 @@ def evaluate_status(
     battery: float | None,
     now: datetime,
 ) -> PlantSnapshot:
+    # A plant with a battery sensor whose reading is dead (at/below threshold) or
+    # missing has an unreliable moisture probe, so never ask for water: ask for a
+    # battery replacement instead.
+    battery_unreliable = bool(plant.battery_sensor_entity_id) and (
+        battery is None or battery <= plant.battery_low_threshold
+    )
     if not plant.alerts_enabled:
         status = STATUS_ALERTS_DISABLED
+        needs_water = False
+    elif battery_unreliable:
+        status = STATUS_BATTERY_LOW
         needs_water = False
     elif moisture is None:
         status = STATUS_SENSOR_UNAVAILABLE
@@ -90,9 +99,6 @@ def evaluate_status(
     elif moisture < plant.low_threshold:
         status = STATUS_DRY
         needs_water = True
-    elif battery is not None and battery <= plant.battery_low_threshold:
-        status = STATUS_BATTERY_LOW
-        needs_water = False
     else:
         status = STATUS_OK
         needs_water = False
@@ -214,26 +220,45 @@ def append_watering_event(
     return [event, *(history or [])][:MAX_WATERING_HISTORY_ENTRIES]
 
 
-def format_digest_message(snapshots: list[PlantSnapshot]) -> str:
-    indoor = [snapshot for snapshot in snapshots if snapshot.plant.zone == "indoor"]
-    outdoor = [snapshot for snapshot in snapshots if snapshot.plant.zone == "outdoor"]
+def _format_zone_lines(snapshots: list[PlantSnapshot], line) -> list[str]:
+    lines: list[str] = []
+    for title, zone in (("Indoor", "indoor"), ("Outdoor", "outdoor")):
+        group = [snapshot for snapshot in snapshots if snapshot.plant.zone == zone]
+        if group:
+            lines.extend(["", f"{title}:"])
+            lines.extend(line(snapshot) for snapshot in group)
+    return lines
 
-    lines = ["Plants needing water:"]
-    if indoor:
-        lines.append("")
-        lines.append("Indoor:")
-        for snapshot in indoor:
-            location = snapshot.plant.location_label or "Unassigned"
-            moisture_str = f"{snapshot.moisture:.0f}%" if snapshot.moisture is not None else "N/A"
-            lines.append(f"- {snapshot.plant.name} ({location}): {moisture_str}")
-    if outdoor:
-        lines.append("")
-        lines.append("Outdoor:")
-        for snapshot in outdoor:
-            location = snapshot.plant.location_label or "Unassigned"
-            moisture_str = f"{snapshot.moisture:.0f}%" if snapshot.moisture is not None else "N/A"
-            lines.append(f"- {snapshot.plant.name} ({location}): {moisture_str}")
-    return "\n".join(lines)
+
+def _water_line(snapshot: PlantSnapshot) -> str:
+    location = snapshot.plant.location_label or "Unassigned"
+    moisture_str = f"{snapshot.moisture:.0f}%" if snapshot.moisture is not None else "N/A"
+    return f"- {snapshot.plant.name} ({location}): {moisture_str}"
+
+
+def _battery_line(snapshot: PlantSnapshot) -> str:
+    location = snapshot.plant.location_label or "Unassigned"
+    battery_str = f"{snapshot.battery:g}" if snapshot.battery is not None else "unavailable"
+    return f"- {snapshot.plant.name} ({location}): battery {battery_str}"
+
+
+def format_digest_message(
+    snapshots: list[PlantSnapshot],
+    battery_snapshots: list[PlantSnapshot] | None = None,
+) -> str:
+    sections: list[str] = []
+    if snapshots:
+        sections.append("\n".join(["Plants needing water:", *_format_zone_lines(snapshots, _water_line)]))
+    if battery_snapshots:
+        sections.append(
+            "\n".join(
+                [
+                    "Replace battery (moisture reading unreliable):",
+                    *_format_zone_lines(battery_snapshots, _battery_line),
+                ]
+            )
+        )
+    return "\n\n".join(sections) if sections else "Plants needing water:"
 
 
 def due_for_digest(snapshot: PlantSnapshot, *, now: datetime | None = None) -> bool:
@@ -252,13 +277,28 @@ def due_for_digest(snapshot: PlantSnapshot, *, now: datetime | None = None) -> b
     return (now or now_utc()) - last_notified >= timedelta(hours=REMINDER_INTERVAL_HOURS)
 
 
+def due_for_battery_digest(snapshot: PlantSnapshot, *, now: datetime | None = None) -> bool:
+    if snapshot.status != STATUS_BATTERY_LOW:
+        return False
+    last_notified = parse_timestamp(snapshot.plant.last_battery_notified_at)
+    if last_notified is None:
+        return True
+    return (now or now_utc()) - last_notified >= timedelta(hours=REMINDER_INTERVAL_HOURS)
+
+
 def reset_notification_suppression(plant: Plant, snapshot: PlantSnapshot) -> dict[str, object]:
+    updates: dict[str, object] = {}
+    # Re-arm the battery alert once the battery is replaced (status leaves battery_low).
+    if snapshot.status != STATUS_BATTERY_LOW and plant.last_battery_notified_at is not None:
+        updates["last_battery_notified_at"] = None
     # A transient sensor outage must not re-arm notifications for a plant that is still dry.
-    if snapshot.status in (STATUS_DRY, STATUS_SENSOR_UNAVAILABLE):
-        return {}
-    if plant.last_notified_at is None:
-        return {}
-    return {"last_notified_at": None}
+    # A battery_low status also keeps it: the reading is unreliable, not proof of recovery.
+    if (
+        snapshot.status not in (STATUS_DRY, STATUS_SENSOR_UNAVAILABLE, STATUS_BATTERY_LOW)
+        and plant.last_notified_at is not None
+    ):
+        updates["last_notified_at"] = None
+    return updates
 
 
 def choose_timezone(configured_timezone: str | None, ha_timezone: str | None) -> timezone | ZoneInfo:

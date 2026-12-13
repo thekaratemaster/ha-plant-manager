@@ -49,9 +49,13 @@ def test_days_since():
         ({}, None, None, STATUS_SENSOR_UNAVAILABLE, False),
         ({"last_watered_at": engine.to_iso(NOW - timedelta(hours=1))}, 5.0, None, STATUS_RECENTLY_WATERED, False),
         ({}, 10.0, None, STATUS_DRY, True),
-        ({}, 50.0, 10.0, STATUS_BATTERY_LOW, False),
+        # Without a battery sensor the battery reading is ignored.
+        ({}, 50.0, 10.0, STATUS_OK, False),
         ({}, 50.0, 90.0, STATUS_OK, False),
         ({}, 50.0, None, STATUS_OK, False),
+        ({"battery_sensor_entity_id": "sensor.b"}, 50.0, 10.0, STATUS_BATTERY_LOW, False),
+        ({"battery_sensor_entity_id": "sensor.b"}, 50.0, 90.0, STATUS_OK, False),
+        ({"battery_sensor_entity_id": "sensor.b"}, 10.0, 90.0, STATUS_DRY, True),
     ],
 )
 def test_evaluate_status(overrides, moisture, battery, status, needs_water):
@@ -60,9 +64,73 @@ def test_evaluate_status(overrides, moisture, battery, status, needs_water):
     assert snap.needs_water is needs_water
 
 
-def test_dry_wins_over_low_battery():
-    snap = engine.evaluate_status(make_plant(), moisture=5.0, battery=1.0, now=NOW)
-    assert snap.status == STATUS_DRY
+@pytest.mark.parametrize("battery", [0.0, 1.0, 15.0, None])
+@pytest.mark.parametrize("moisture", [0.0, 5.0, None])
+def test_dead_battery_never_asks_for_water(battery, moisture):
+    plant = make_plant(battery_sensor_entity_id="sensor.b")
+    snap = engine.evaluate_status(plant, moisture=moisture, battery=battery, now=NOW)
+    assert snap.status == STATUS_BATTERY_LOW
+    assert snap.needs_water is False
+    assert engine.due_for_digest(snap, now=NOW) is False
+
+
+def test_dead_battery_wins_over_recently_watered():
+    plant = make_plant(
+        battery_sensor_entity_id="sensor.b", last_watered_at=engine.to_iso(NOW - timedelta(hours=1))
+    )
+    snap = engine.evaluate_status(plant, moisture=0.0, battery=0.0, now=NOW)
+    assert snap.status == STATUS_BATTERY_LOW
+
+
+def test_battery_alert_ignored_when_alerts_disabled():
+    plant = make_plant(battery_sensor_entity_id="sensor.b", alerts_enabled=False)
+    snap = engine.evaluate_status(plant, moisture=0.0, battery=0.0, now=NOW)
+    assert snap.status == STATUS_ALERTS_DISABLED
+    assert engine.due_for_battery_digest(snap, now=NOW) is False
+
+
+def test_due_for_battery_digest_and_reminder():
+    plant = make_plant(battery_sensor_entity_id="sensor.b")
+    snap = engine.evaluate_status(plant, moisture=0.0, battery=0.0, now=NOW)
+    assert engine.due_for_battery_digest(snap, now=NOW) is True
+
+    notified = make_plant(
+        battery_sensor_entity_id="sensor.b", last_battery_notified_at=engine.to_iso(NOW - timedelta(hours=2))
+    )
+    snap = engine.evaluate_status(notified, moisture=0.0, battery=0.0, now=NOW)
+    assert engine.due_for_battery_digest(snap, now=NOW) is False
+    assert engine.due_for_battery_digest(snap, now=NOW + timedelta(hours=21)) is True
+
+    ok = engine.evaluate_status(plant, moisture=50.0, battery=90.0, now=NOW)
+    assert engine.due_for_battery_digest(ok, now=NOW) is False
+
+
+def test_battery_notification_rearms_after_replacement():
+    notified = make_plant(
+        battery_sensor_entity_id="sensor.b", last_battery_notified_at=engine.to_iso(NOW), last_notified_at=engine.to_iso(NOW)
+    )
+    dead = engine.evaluate_status(notified, moisture=0.0, battery=0.0, now=NOW)
+    # Dead battery keeps the water suppression and the battery notice.
+    assert engine.reset_notification_suppression(notified, dead) == {}
+    fixed = engine.evaluate_status(notified, moisture=60.0, battery=90.0, now=NOW)
+    assert engine.reset_notification_suppression(notified, fixed) == {
+        "last_battery_notified_at": None,
+        "last_notified_at": None,
+    }
+
+
+def test_format_digest_message_with_battery_section():
+    dead = engine.evaluate_status(
+        make_plant(battery_sensor_entity_id="sensor.b", name="Rubber Plant"), moisture=0.0, battery=0.0, now=NOW
+    )
+    gone = engine.evaluate_status(
+        make_plant(battery_sensor_entity_id="sensor.b", name="Fig"), moisture=0.0, battery=None, now=NOW
+    )
+    message = engine.format_digest_message([], [dead, gone])
+    assert "Plants needing water" not in message
+    assert "Replace battery" in message
+    assert "Rubber Plant (Hall): battery 0" in message
+    assert "Fig (Hall): battery unavailable" in message
 
 
 def test_watering_detection_ignores_unavailable_reading():

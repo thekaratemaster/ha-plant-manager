@@ -6,6 +6,7 @@ from typing import Any, Callable
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_state_change_event,
@@ -35,6 +36,7 @@ from .const import (
 )
 from .engine import (
     append_watering_event,
+    due_for_battery_digest,
     due_for_digest,
     evaluate_status,
     format_digest_message,
@@ -45,7 +47,7 @@ from .engine import (
     update_watering_detection,
     WATERING_CONFIRMATION_SECONDS,
 )
-from .models import Plant, PlantSnapshot
+from .models import STATUS_BATTERY_LOW, Plant, PlantSnapshot
 from .storage import PlantManagerStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -143,7 +145,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for plant_config in self._entry.options.get(CONF_PLANTS, []):
             for entity_id in (
                 plant_config.get(CONF_MOISTURE_ENTITY),
-                plant_config.get(CONF_BATTERY_ENTITY),
+                self._battery_entity_id(plant_config),
             ):
                 if entity_id and entity_id not in tracked:
                     tracked.add(entity_id)
@@ -174,7 +176,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for plant_config in self._entry.options.get(CONF_PLANTS, []):
             plant_id: str = plant_config["id"]
             is_moisture = plant_config.get(CONF_MOISTURE_ENTITY) == entity_id
-            is_battery = plant_config.get(CONF_BATTERY_ENTITY) == entity_id
+            is_battery = self._battery_entity_id(plant_config) == entity_id
             if not (is_moisture or is_battery):
                 continue
 
@@ -288,6 +290,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         now = now_utc()
         dry_snapshots: list[PlantSnapshot] = []
+        battery_snapshots: list[PlantSnapshot] = []
 
         for plant_config in self._entry.options.get(CONF_PLANTS, []):
             plant_id = plant_config["id"]
@@ -298,11 +301,13 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             snapshot = evaluate_status(plant, moisture=moisture, battery=battery, now=now)
             if snapshot.needs_water if force else due_for_digest(snapshot, now=now):
                 dry_snapshots.append(snapshot)
+            if snapshot.status == STATUS_BATTERY_LOW if force else due_for_battery_digest(snapshot, now=now):
+                battery_snapshots.append(snapshot)
 
-        if not dry_snapshots:
+        if not dry_snapshots and not battery_snapshots:
             return False
 
-        message = format_digest_message(dry_snapshots)
+        message = format_digest_message(dry_snapshots, battery_snapshots)
         domain, service = notify_service.split(".", 1)
         try:
             await self.hass.services.async_call(
@@ -352,6 +357,11 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         )
                     except Exception as err:
                         _LOGGER.warning("Failed to create calendar event for %s: %s", plant_config[CONF_PLANT_NAME], err)
+
+        for snapshot in battery_snapshots:
+            plant_state = self._store.get_plant_state(snapshot.plant.id)
+            plant_state["last_battery_notified_at"] = now_str
+            self._store.set_plant_state(snapshot.plant.id, plant_state)
 
         await self._store.async_save()
         self.async_set_updated_data(self._build_data())
@@ -411,7 +421,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             zone=plant_config[CONF_PLANT_ZONE],
             location_label=plant_config.get(CONF_PLANT_LOCATION, ""),
             moisture_sensor_entity_id=plant_config[CONF_MOISTURE_ENTITY],
-            battery_sensor_entity_id=plant_config.get(CONF_BATTERY_ENTITY) or None,
+            battery_sensor_entity_id=self._battery_entity_id(plant_config),
             low_threshold=float(plant_config[CONF_LOW_THRESHOLD]),
             battery_low_threshold=float(plant_config.get(CONF_BATTERY_LOW_THRESHOLD, DEFAULT_BATTERY_LOW_THRESHOLD)),
             min_increase=float(plant_config[CONF_MIN_INCREASE]),
@@ -420,6 +430,7 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             notes=plant_config.get(CONF_PLANT_NOTES) or None,
             last_watered_at=plant_state.get("last_watered_at"),
             last_notified_at=plant_state.get("last_notified_at"),
+            last_battery_notified_at=plant_state.get("last_battery_notified_at"),
             created_at=plant_config.get("created_at", now_str),
             updated_at=now_str,
             last_moisture=plant_state.get("last_moisture"),
@@ -441,8 +452,29 @@ class PlantManagerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         state = self.hass.states.get(entity_id)
         return parse_float(state.state) if state else None
 
+    def _battery_entity_id(self, plant_config: dict[str, Any]) -> str | None:
+        """Configured battery sensor, else a battery sensor on the moisture sensor's device."""
+        configured = plant_config.get(CONF_BATTERY_ENTITY)
+        if configured:
+            return configured
+        try:
+            registry = er.async_get(self.hass)
+            moisture_entry = registry.async_get(plant_config.get(CONF_MOISTURE_ENTITY))
+            if moisture_entry is None or not moisture_entry.device_id:
+                return None
+            for entry in er.async_entries_for_device(registry, moisture_entry.device_id):
+                if (
+                    entry.domain == "sensor"
+                    and not entry.disabled
+                    and (entry.device_class or entry.original_device_class) == "battery"
+                ):
+                    return entry.entity_id
+        except Exception as err:  # noqa: BLE001 - detection is best-effort
+            _LOGGER.debug("Battery sensor auto-detection failed: %s", err)
+        return None
+
     def _current_battery(self, plant_config: dict[str, Any]) -> float | None:
-        entity_id = plant_config.get(CONF_BATTERY_ENTITY)
+        entity_id = self._battery_entity_id(plant_config)
         if not entity_id:
             return None
         state = self.hass.states.get(entity_id)

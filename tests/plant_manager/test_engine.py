@@ -67,12 +67,12 @@ class PlantManagerEngineTests(unittest.TestCase):
         payload.update(overrides)
         return models.Plant(**payload)
 
-    def test_evaluate_status_prefers_dry_when_below_threshold(self) -> None:
+    def test_evaluate_status_prefers_battery_low_over_dry(self) -> None:
         plant = self._make_plant()
         snapshot = engine.evaluate_status(plant, moisture=18.0, battery=10.0, now=engine.now_utc())
 
-        self.assertEqual(snapshot.status, models.STATUS_DRY)
-        self.assertTrue(snapshot.needs_water)
+        self.assertEqual(snapshot.status, models.STATUS_BATTERY_LOW)
+        self.assertFalse(snapshot.needs_water)
 
     def test_evaluate_status_marks_recently_watered_within_interval(self) -> None:
         watered_at = engine.to_iso(engine.now_utc() - timedelta(hours=4))
@@ -250,7 +250,7 @@ class PlantManagerEngineTests(unittest.TestCase):
         plant = self._make_plant(last_notified_at=engine.to_iso(now))
         unavailable = engine.evaluate_status(plant, moisture=None, battery=None, now=now)
         self.assertEqual(engine.reset_notification_suppression(plant, unavailable), {})
-        ok = engine.evaluate_status(plant, moisture=60.0, battery=None, now=now)
+        ok = engine.evaluate_status(plant, moisture=60.0, battery=90.0, now=now)
         self.assertEqual(
             engine.reset_notification_suppression(plant, ok), {"last_notified_at": None}
         )
