@@ -140,17 +140,19 @@ views:
               method: friendly_name
           - type: markdown
             title: Plant Digest
-            content: >-
-              {% set plants = state_attr('sensor.plant_manager_plants_summary', 'plants') or [] %}
-              {% for p in plants | sort(attribute='name') %}
+            content: |-
+              {%- set plants = state_attr('sensor.plant_manager_plants_summary', 'plants') or [] -%}
+              {%- if not plants %}
+              No plants configured yet.
+              {%- endif %}
+              {%- for p in plants | sort(attribute='name') %}
               ### {{ p.name }}
-              Status: **{{ p.status }}** · Moisture: {{ p.current_moisture }}% · {{ p.days_since_watered }} days since watered
-
-              {% set hist = p.recent_watering_history %}
-              {% if hist %}
-              Last watered: {{ as_timestamp(hist[0].timestamp) | timestamp_custom('%b %d, %H:%M') }} ({{ hist[0].source }}{% if hist[0].delta is not none %}, +{{ hist[0].delta }}%{% endif %})
-              {% else %}
+              Status: **{{ p.status | default('unknown') | replace('_', ' ') }}** · Moisture: {{ (p.current_moisture | round(0) | int | string ~ '%') if p.current_moisture is not none else '—' }} · Watered: {{ (p.days_since_watered | string ~ ' days ago') if p.days_since_watered is not none else 'never' }}
+              {%- set hist = p.recent_watering_history or [] %}
+              {%- if hist %}
+              Last watering: {{ as_timestamp(hist[0].timestamp) | timestamp_custom('%b %d, %H:%M') }} ({{ hist[0].source }}{% if hist[0].delta is not none %}, {{ '%+.0f' | format(hist[0].delta) }}%{% endif %})
+              {%- else %}
               No watering events recorded yet.
-              {% endif %}
+              {%- endif %}
 
               {% endfor %}

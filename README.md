@@ -15,7 +15,8 @@ tests/plant_manager/               ← unit tests
 ## How it works
 
 - Subscribes to `state_changed` events for each plant's moisture (and optionally battery) sensor
-- Watering is auto-detected when moisture rises by `min_increase` % and stays elevated for 5 minutes
+- Watering is auto-detected when moisture rises by `min_increase` % above its lowest reading of the last 30 minutes (so gradual rises are caught) and stays elevated for 5 minutes
+- Status and days-since-watered are re-evaluated every 15 minutes and seeded from the sensor on startup
 - Daily digest notifications sent via any HA notify service at configured times
 - Optional Google Calendar event created (all-day "Water {plant}") when a plant is included in a digest
 - All plant config and runtime state persisted in HA's `.storage/plant_manager` store
@@ -72,7 +73,7 @@ Each plant appears as a device in HA with the following entities:
 | Service | Fields | Description |
 |---------|--------|-------------|
 | `plant_manager.mark_watered` | `plant_id` | Mark a specific plant as watered |
-| `plant_manager.send_digest_now` | — | Send a digest notification immediately (only fires if plants are dry) |
+| `plant_manager.send_digest_now` | — | Send a digest notification immediately for every plant that is currently dry (ignores the reminder interval) |
 
 ## Dashboard
 
@@ -92,7 +93,7 @@ The threshold is configured per plant in the Add/Edit plant form.
 
 ## Notification format
 
-Digest notifications list all dry plants grouped by zone:
+A dry plant is notified once, then reminded at the next digest at least 20 hours later until it is watered (the calendar event is only created for the first notice). Digest notifications list all dry plants grouped by zone:
 
 ```
 Plant Manager — 2 plants need water

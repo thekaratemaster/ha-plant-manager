@@ -118,7 +118,7 @@ def _async_ensure_services(hass: HomeAssistant) -> None:
 
     async def handle_send_digest(_call: ServiceCall) -> None:
         coordinator = _get_coordinator(hass)
-        await coordinator.async_send_digest()
+        await coordinator.async_send_digest(force=True)
 
     hass.services.async_register(
         DOMAIN,

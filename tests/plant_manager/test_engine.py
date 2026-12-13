@@ -162,6 +162,66 @@ class PlantManagerEngineTests(unittest.TestCase):
         self.assertEqual(history[0]["timestamp"], f"event-{engine.MAX_WATERING_HISTORY_ENTRIES + 4}")
         self.assertEqual(history[-1]["timestamp"], "event-5")
 
+    def _step(self, plant, moisture, now):
+        """Apply one reading and fold the updates back into the plant, like the coordinator."""
+        updates, event = engine.update_watering_detection(plant, moisture=moisture, now=now)
+        fields = {k: getattr(plant, k) for k in plant.__dataclass_fields__}
+        fields.update({k: v for k, v in updates.items() if k in fields})
+        return models.Plant(**fields), event
+
+    def test_gradual_rise_over_several_readings_is_detected(self) -> None:
+        t0 = engine.now_utc()
+        plant = self._make_plant(min_increase=15.0, last_moisture=20.0)
+        plant, event = self._step(plant, 20.0, t0)
+        for minutes, moisture in ((1, 24.0), (2, 30.0), (3, 36.0)):
+            plant, event = self._step(plant, moisture, t0 + timedelta(minutes=minutes))
+            self.assertIsNone(event)
+        self.assertIsNotNone(plant.pending_watering_since)
+        self.assertEqual(plant.pending_previous_moisture, 20.0)
+
+        plant, event = self._step(plant, 36.0, t0 + timedelta(minutes=9))
+        self.assertEqual(event["event_type"], "auto_watered")
+        self.assertEqual(event["details"]["delta"], 16.0)
+        self.assertEqual(plant.baseline_moisture, 36.0)
+
+    def test_small_fluctuations_do_not_start_pending_watering(self) -> None:
+        t0 = engine.now_utc()
+        plant = self._make_plant(min_increase=15.0, last_moisture=30.0)
+        for minutes, moisture in enumerate((30.0, 33.0, 31.0, 35.0, 32.0, 36.0)):
+            plant, event = self._step(plant, moisture, t0 + timedelta(minutes=minutes))
+            self.assertIsNone(event)
+            self.assertIsNone(plant.pending_watering_since)
+
+    def test_baseline_expires_after_window(self) -> None:
+        t0 = engine.now_utc()
+        plant = self._make_plant(min_increase=15.0, last_moisture=20.0)
+        plant, _ = self._step(plant, 20.0, t0)
+        late = t0 + timedelta(seconds=engine.WATERING_BASELINE_WINDOW_SECONDS + 60)
+        # Slow drift: baseline expired, so the reference becomes the previous reading.
+        plant = self._make_plant(**{**{k: getattr(plant, k) for k in plant.__dataclass_fields__}, "last_moisture": 30.0})
+        plant, _ = self._step(plant, 32.0, late)
+        self.assertIsNone(plant.pending_watering_since)
+        self.assertEqual(plant.baseline_moisture, 32.0)
+
+    def test_due_for_digest_reminds_after_interval(self) -> None:
+        now = engine.now_utc()
+        recent = engine.to_iso(now - timedelta(hours=2))
+        old = engine.to_iso(now - timedelta(hours=engine.REMINDER_INTERVAL_HOURS + 1))
+        for notified, expected in ((None, True), (recent, False), (old, True)):
+            plant = self._make_plant(last_notified_at=notified)
+            snapshot = engine.evaluate_status(plant, moisture=5.0, battery=90.0, now=now)
+            self.assertEqual(engine.due_for_digest(snapshot, now=now), expected)
+
+    def test_due_for_digest_after_watering_since_last_notice(self) -> None:
+        now = engine.now_utc()
+        plant = self._make_plant(
+            last_notified_at=engine.to_iso(now - timedelta(hours=3)),
+            last_watered_at=engine.to_iso(now - timedelta(hours=2)),
+            min_interval_days=1,
+        )
+        snapshot = engine.evaluate_status(plant, moisture=5.0, battery=90.0, now=now + timedelta(days=2))
+        self.assertTrue(engine.due_for_digest(snapshot, now=now))
+
     def test_digest_message_groups_indoor_and_outdoor(self) -> None:
         indoor = engine.evaluate_status(self._make_plant(name="Fern", zone="indoor"), moisture=12.0, battery=90.0, now=engine.now_utc())
         outdoor = engine.evaluate_status(self._make_plant(id="plant-2", name="Rosemary", zone="outdoor"), moisture=9.0, battery=90.0, now=engine.now_utc())

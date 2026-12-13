@@ -3,7 +3,7 @@ Monitor your houseplants using any moisture sensor already in Home Assistant. Th
 ## Features
 
 - Assign any HA sensor entity as a plant's moisture source — no protocol restrictions
-- Auto-detects watering events when moisture rises and holds for 5 minutes (configurable threshold)
+- Auto-detects watering events when moisture rises above its recent low and holds for 5 minutes (configurable threshold), including gradual rises
 - Optional battery sensor per plant, supporting both percentage and voltage readings
 - Daily digest notifications via any HA notify service at configured times
 - Optional Google Calendar logging — creates an all-day "Water {plant}" event when a digest fires
