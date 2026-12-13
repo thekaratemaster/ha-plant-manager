@@ -110,3 +110,5 @@ Outdoor:
 ```bash
 python -m pytest tests/ -v
 ```
+
+When a plant's battery reading is at or below the threshold (including `0`), or the battery sensor has no reading, its moisture reading is treated as unreliable: the plant shows `battery_low`, is **not** marked as needing water, and the digest says "Replace battery" instead of "needs water" (repeated every 20 hours until fixed). If no battery sensor is configured, Plant Manager uses a battery sensor on the same device as the moisture sensor when one exists.

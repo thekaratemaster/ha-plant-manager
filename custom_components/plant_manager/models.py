@@ -40,6 +40,7 @@ class Plant:
     needs_water: bool = False
     baseline_moisture: float | None = None
     baseline_at: str | None = None
+    last_battery_notified_at: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
