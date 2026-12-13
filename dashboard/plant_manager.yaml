@@ -64,7 +64,8 @@ views:
           - type: markdown
             title: Plant Locations
             content: |-
-              {%- set plants = state_attr('sensor.plant_manager_plants_summary', 'plants') or [] -%}
+              {%- set summary = integration_entities('plant_manager') | select('search', 'plants_summary') | first | default('', true) -%}
+              {%- set plants = state_attr(summary, 'plants') or [] -%}
               {%- for p in plants | sort(attribute='name') %}
               - **{{ p.name }}** — {{ p.location_label or 'No location set' }}
               {%- endfor %}
@@ -148,7 +149,8 @@ views:
           - type: markdown
             title: Plant Digest
             content: |-
-              {%- set plants = state_attr('sensor.plant_manager_plants_summary', 'plants') or [] -%}
+              {%- set summary = integration_entities('plant_manager') | select('search', 'plants_summary') | first | default('', true) -%}
+              {%- set plants = state_attr(summary, 'plants') or [] -%}
               {%- if not plants %}
               No plants configured yet.
               {%- endif %}
